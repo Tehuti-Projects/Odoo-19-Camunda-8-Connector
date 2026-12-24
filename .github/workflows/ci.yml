@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master, Ver-wa ]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - odoo-outbound-connector
+          - odoo-inbound-connector
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21 LTS
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: ${{ matrix.module }}/pom.xml
+
+      - name: Run unit tests
+        working-directory: ${{ matrix.module }}
+        run: mvn -B test
+
+      - name: Package JAR
+        working-directory: ${{ matrix.module }}
+        run: mvn -B package -DskipTests

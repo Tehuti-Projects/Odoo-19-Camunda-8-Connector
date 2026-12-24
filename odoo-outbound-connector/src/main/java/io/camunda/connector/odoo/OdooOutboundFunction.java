@@ -14,7 +14,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Camunda 8 Outbound Connector for Odoo 19 External JSON-2 API.
+ * Camunda 8.8 Outbound Connector for Odoo 19 &amp; 20 External JSON-2 API.
  * 
  * <p>
  * Provides bidirectional integration between Camunda workflows and Odoo ERP,
@@ -24,11 +24,12 @@ import java.util.Map;
  * Features:
  * <ul>
  * <li>Full CRUD support (Create, Read, Update, Delete)</li>
- * <li>Search and Search-Read operations with domain filters</li>
+ * <li>Search and Search-Read operations with domain filters and safe default pagination</li>
  * <li>Search-Count for record counting</li>
  * <li>Custom method calls for advanced operations</li>
- * <li>Automatic retry on transient failures</li>
- * <li>Comprehensive error handling with BPMN error codes</li>
+ * <li>Multi-company context support via optional {@code company_id}</li>
+ * <li>Automatic retry with exponential backoff on HTTP 429 / transient 5xx failures</li>
+ * <li>Actionable BPMN error mapping via {@link ConnectorException} for HTTP 401/403</li>
  * </ul>
  * 
  * @see <a href=
@@ -49,7 +50,8 @@ import java.util.Map;
         "order",
         "methodName",
         "methodArgs",
-        "context"
+        "context",
+        "company_id"
 }, type = "io.camunda:odoo-outbound:1")
 // Note: Element template is handcrafted in
 // element-templates/odoo-outbound-connector.json
@@ -78,13 +80,22 @@ public class OdooOutboundFunction implements OutboundConnectorFunction {
             throw new ConnectorException(ERROR_VALIDATION, "Invalid request: " + e.getMessage(), e);
         }
 
-        // Execute the operation
-        try (OdooApiClient client = new OdooApiClient(request.authentication())) {
+        // Execute the operation with merged context (including multi-company company_id when supplied)
+        try (OdooApiClient client = createClient(request.authentication(), request.buildEffectiveContext())) {
             return executeOperation(client, request);
         } catch (OdooApiException e) {
             LOG.error("Odoo API error: {}", e.getMessage());
             return handleApiException(e, request);
         }
+    }
+
+    /**
+     * Factory method for creating the API client (overridable in unit tests).
+     */
+    protected OdooApiClient createClient(
+            io.camunda.connector.odoo.dto.OdooAuthentication authentication,
+            Map<String, Object> effectiveContext) {
+        return new OdooApiClient(authentication, "Camunda-Odoo-Connector/1.1", effectiveContext);
     }
 
     private OdooResult executeOperation(OdooApiClient client, OdooRequest request)
@@ -160,26 +171,19 @@ public class OdooOutboundFunction implements OutboundConnectorFunction {
     }
 
     /**
-     * Handle API exceptions and convert to appropriate BPMN errors.
+     * Handle API exceptions: throw actionable {@link ConnectorException} for HTTP 401/403
+     * so workflows can catch {@code ODOO_AUTH_ERROR} / {@code ODOO_PERMISSION_ERROR} as BPMN errors,
+     * and return structured {@link OdooResult#error} for other errors for backward compatibility.
      */
     private OdooResult handleApiException(OdooApiException e, OdooRequest request) {
-        @SuppressWarnings("unused")
-        String errorCode;
         String operation = request.operation();
         String model = request.model();
 
         if (e.isAuthenticationError()) {
-            errorCode = ERROR_AUTHENTICATION;
-        } else if (e.isPermissionError()) {
-            errorCode = ERROR_PERMISSION;
-        } else if (e.isNotFoundError()) {
-            errorCode = ERROR_NOT_FOUND;
-        } else if (e.isValidationError()) {
-            errorCode = ERROR_VALIDATION;
-        } else if (e.getMessage() != null && e.getMessage().startsWith("Network error")) {
-            errorCode = ERROR_CONNECTION;
-        } else {
-            errorCode = ERROR_UNKNOWN;
+            throw new ConnectorException(ERROR_AUTHENTICATION, e.getMessage(), e);
+        }
+        if (e.isPermissionError()) {
+            throw new ConnectorException(ERROR_PERMISSION, e.getMessage(), e);
         }
 
         OdooApiClient.OdooError error = e.getError();

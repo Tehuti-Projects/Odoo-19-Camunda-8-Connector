@@ -13,17 +13,18 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.*;
+import java.util.function.LongConsumer;
 
 /**
- * Production-grade HTTP client for Odoo 19's External JSON-2 API.
+ * Production-grade HTTP client for Odoo 19 &amp; 20 External JSON-2 API.
  * 
  * <p>
- * Uses the new Odoo 19 /json/2 endpoint format:
+ * Uses the Odoo /json/2 endpoint format:
  * <ul>
  * <li>URL: POST /json/2/{model}/{method}</li>
  * <li>Auth: Authorization: bearer {api_key}</li>
  * <li>Database: X-Odoo-Database header</li>
- * <li>Body: JSON with ids, context, fields, domain, etc.</li>
+ * <li>Body: JSON with ids, context, fields, domain, limit, offset, etc.</li>
  * </ul>
  * 
  * <p>
@@ -39,38 +40,64 @@ public class OdooApiClient implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(OdooApiClient.class);
 
     // Configuration
+    public static final int DEFAULT_SEARCH_LIMIT = 100;
     private static final int CONNECT_TIMEOUT_SECONDS = 30;
     private static final int REQUEST_TIMEOUT_SECONDS = 60;
     private static final int MAX_RETRIES = 3;
-    private static final long RETRY_DELAY_MS = 1000;
+    private static final long BASE_RETRY_DELAY_MS = 1000L;
+    private static final long MAX_RETRY_DELAY_MS = 15_000L;
+    private static final String DEFAULT_USER_AGENT = "Camunda-Odoo-Connector/1.1";
 
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper;
     private final OdooAuthentication auth;
     private final String baseUrl;
     private final String userAgent;
+    private final Map<String, Object> defaultContext;
+    private final long baseRetryDelayMs;
+    private final LongConsumer sleeper;
 
     /**
      * Create a new client with the given authentication.
      */
     public OdooApiClient(OdooAuthentication auth) {
-        this(auth, "Camunda-Odoo-Connector/1.0");
+        this(auth, DEFAULT_USER_AGENT, Map.of("lang", "en_US"));
     }
 
     /**
      * Create a new client with custom user agent.
      */
     public OdooApiClient(OdooAuthentication auth, String userAgent) {
+        this(auth, userAgent, Map.of("lang", "en_US"));
+    }
+
+    /**
+     * Create a new client with custom user agent and default Odoo context.
+     */
+    public OdooApiClient(OdooAuthentication auth, String userAgent, Map<String, Object> defaultContext) {
+        this(auth, userAgent, defaultContext, buildDefaultHttpClient(), BASE_RETRY_DELAY_MS, OdooApiClient::sleepQuietly);
+    }
+
+    /**
+     * Create a client with injectable HTTP client and retry timing (primarily for unit testing).
+     */
+    OdooApiClient(OdooAuthentication auth, String userAgent, Map<String, Object> defaultContext,
+            HttpClient httpClient, long baseRetryDelayMs, LongConsumer sleeper) {
         this.auth = auth;
         this.baseUrl = normalizeUrl(auth.url()) + "/json/2";
-        this.userAgent = userAgent;
+        this.userAgent = userAgent != null ? userAgent : DEFAULT_USER_AGENT;
+        this.defaultContext = defaultContext != null && !defaultContext.isEmpty()
+                ? Collections.unmodifiableMap(new LinkedHashMap<>(defaultContext))
+                : Map.of("lang", "en_US");
         this.objectMapper = new ObjectMapper();
-        this.httpClient = buildHttpClient();
+        this.httpClient = httpClient != null ? httpClient : buildDefaultHttpClient();
+        this.baseRetryDelayMs = Math.max(0L, baseRetryDelayMs);
+        this.sleeper = sleeper != null ? sleeper : OdooApiClient::sleepQuietly;
 
         LOG.info("Odoo API client initialized for {}", auth.url());
     }
 
-    private HttpClient buildHttpClient() {
+    private static HttpClient buildDefaultHttpClient() {
         return HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(CONNECT_TIMEOUT_SECONDS))
                 .build();
@@ -93,22 +120,27 @@ public class OdooApiClient implements AutoCloseable {
      */
     public Object execute(String model, String method, Map<String, Object> body)
             throws OdooApiException {
-        return executeWithRetry(model, method, body, MAX_RETRIES);
+        return executeWithRetry(model, method, body, 0);
     }
 
-    private Object executeWithRetry(String model, String method, Map<String, Object> body, int retriesLeft)
+    @SuppressWarnings("unchecked")
+    private Object executeWithRetry(String model, String method, Map<String, Object> body, int attempt)
             throws OdooApiException {
         String url = String.format("%s/%s/%s", baseUrl, model, method);
+        int retriesLeft = MAX_RETRIES - attempt;
 
         try {
-            // Add context if not present
+            // Merge default context (including multi-company settings) underneath any per-call context
             Map<String, Object> requestBody = new LinkedHashMap<>();
             if (body != null) {
                 requestBody.putAll(body);
             }
-            if (!requestBody.containsKey("context")) {
-                requestBody.put("context", Map.of("lang", "en_US"));
+            Map<String, Object> mergedContext = new LinkedHashMap<>(defaultContext);
+            Object existingContext = requestBody.get("context");
+            if (existingContext instanceof Map<?, ?> existingMap) {
+                mergedContext.putAll((Map<String, Object>) existingMap);
             }
+            requestBody.put("context", mergedContext);
 
             String jsonPayload = objectMapper.writeValueAsString(requestBody);
             LOG.debug("Odoo API request: {} {} - {}", method.toUpperCase(), url, jsonPayload);
@@ -133,11 +165,13 @@ public class OdooApiClient implements AutoCloseable {
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 OdooError error = parseErrorResponse(responseBody, response.statusCode());
 
-                // Retry on transient errors
+                // Retry on HTTP 429 / transient 5xx with exponential backoff (respecting Retry-After)
                 if (isRetryableError(response.statusCode()) && retriesLeft > 0) {
-                    LOG.warn("Retrying after transient error ({}): {}", response.statusCode(), error.message());
-                    sleep(RETRY_DELAY_MS);
-                    return executeWithRetry(model, method, body, retriesLeft - 1);
+                    long delayMs = computeRetryDelayMs(attempt, response);
+                    LOG.warn("Retrying after transient error ({}) in {}ms (attempt {}/{}): {}",
+                            response.statusCode(), delayMs, attempt + 1, MAX_RETRIES, error.message());
+                    sleeper.accept(delayMs);
+                    return executeWithRetry(model, method, body, attempt + 1);
                 }
 
                 throw new OdooApiException(error);
@@ -149,11 +183,13 @@ public class OdooApiClient implements AutoCloseable {
         } catch (JsonProcessingException e) {
             throw new OdooApiException("Failed to serialize/deserialize JSON: " + e.getMessage(), e);
         } catch (IOException e) {
-            // Retry on network errors
+            // Retry on network errors with exponential backoff
             if (retriesLeft > 0) {
-                LOG.warn("Retrying after network error: {}", e.getMessage());
-                sleep(RETRY_DELAY_MS);
-                return executeWithRetry(model, method, body, retriesLeft - 1);
+                long delayMs = computeExponentialBackoffMs(attempt);
+                LOG.warn("Retrying after network error in {}ms (attempt {}/{}): {}",
+                        delayMs, attempt + 1, MAX_RETRIES, e.getMessage());
+                sleeper.accept(delayMs);
+                return executeWithRetry(model, method, body, attempt + 1);
             }
             throw new OdooApiException("Network error: " + e.getMessage(), e);
         } catch (InterruptedException e) {
@@ -164,25 +200,79 @@ public class OdooApiClient implements AutoCloseable {
 
     @SuppressWarnings("unchecked")
     private OdooError parseErrorResponse(String responseBody, int statusCode) {
+        String name = "HTTP Error";
+        String message = "HTTP " + statusCode + ": " + responseBody.substring(0, Math.min(200, responseBody.length()));
+        List<Object> arguments = List.of();
+        String debug = "";
+
         try {
             Map<String, Object> error = objectMapper.readValue(responseBody, Map.class);
-            String name = (String) error.getOrDefault("name", "Unknown");
-            String message = (String) error.getOrDefault("message", "HTTP " + statusCode);
-            List<Object> arguments = (List<Object>) error.getOrDefault("arguments", List.of());
-            String debug = (String) error.getOrDefault("debug", "");
-            return new OdooError(statusCode, name, message, arguments, debug);
-        } catch (Exception e) {
-            return new OdooError(statusCode, "HTTP Error",
-                    "HTTP " + statusCode + ": " + responseBody.substring(0, Math.min(200, responseBody.length())),
-                    List.of(), "");
+            name = String.valueOf(error.getOrDefault("name", "Unknown"));
+            message = String.valueOf(error.getOrDefault("message", "HTTP " + statusCode));
+            Object rawArgs = error.get("arguments");
+            if (rawArgs instanceof List<?> list) {
+                arguments = (List<Object>) list;
+            }
+            Object rawDebug = error.get("debug");
+            debug = rawDebug != null ? String.valueOf(rawDebug) : "";
+        } catch (Exception ignored) {
+            // Keep raw HTTP fallback details
         }
+
+        if (statusCode == 401) {
+            message = formatUnauthorizedMessage(message);
+        } else if (statusCode == 403) {
+            message = formatForbiddenMessage(message);
+        }
+
+        return new OdooError(statusCode, name, message, arguments, debug);
+    }
+
+    static String formatUnauthorizedMessage(String originalMessage) {
+        return "Authentication failed (HTTP 401): " + originalMessage
+                + ". Your Odoo API key may be invalid or expired "
+                + "(Odoo 19/20 non-persistent API keys expire after 90 days by default). "
+                + "Rotate the key in Odoo (Settings/My Profile -> Account Security -> API Keys) "
+                + "and update your Camunda secret.";
+    }
+
+    static String formatForbiddenMessage(String originalMessage) {
+        return "Access denied (HTTP 403): " + originalMessage
+                + ". Check that the API key has the 'rpc' scope, has not expired, "
+                + "and that the user has permissions for this model/record. "
+                + "In multi-company Odoo instances, pass 'company_id' (sets context.allowed_company_ids) "
+                + "to prevent AccessError.";
     }
 
     private boolean isRetryableError(int statusCode) {
+        // HTTP 500 is intentionally excluded to avoid double-executing non-idempotent writes (e.g., create)
         return statusCode == 429 || statusCode == 502 || statusCode == 503 || statusCode == 504;
     }
 
-    private void sleep(long millis) {
+    private long computeRetryDelayMs(int attempt, HttpResponse<?> response) {
+        Optional<String> retryAfter = response.headers().firstValue("Retry-After");
+        if (retryAfter.isPresent()) {
+            try {
+                long seconds = Long.parseLong(retryAfter.get().trim());
+                if (seconds >= 0) {
+                    return Math.min(MAX_RETRY_DELAY_MS, seconds * 1000L);
+                }
+            } catch (NumberFormatException ignored) {
+                // Fall back to exponential backoff for HTTP-date or invalid values
+            }
+        }
+        return computeExponentialBackoffMs(attempt);
+    }
+
+    private long computeExponentialBackoffMs(int attempt) {
+        long multiplier = 1L << Math.min(attempt, 10);
+        return Math.min(MAX_RETRY_DELAY_MS, baseRetryDelayMs * multiplier);
+    }
+
+    private static void sleepQuietly(long millis) {
+        if (millis <= 0) {
+            return;
+        }
         try {
             Thread.sleep(millis);
         } catch (InterruptedException e) {
@@ -280,7 +370,7 @@ public class OdooApiClient implements AutoCloseable {
      * 
      * @param model  The model name
      * @param domain The search domain (Odoo domain format)
-     * @param limit  Maximum number of records to return (null = no limit)
+     * @param limit  Maximum number of records to return (null defaults to {@link #DEFAULT_SEARCH_LIMIT})
      * @param offset Number of records to skip (null = 0)
      * @return List of matching record IDs
      */
@@ -288,10 +378,10 @@ public class OdooApiClient implements AutoCloseable {
             throws OdooApiException {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("domain", domain != null ? domain : List.of());
-        if (limit != null)
-            body.put("limit", limit);
-        if (offset != null)
-            body.put("offset", offset);
+        body.put("limit", resolveSearchLimit(limit));
+        if (offset != null) {
+            body.put("offset", resolveSearchOffset(offset));
+        }
 
         Object result = execute(model, "search", body);
         if (result instanceof List) {
@@ -308,8 +398,8 @@ public class OdooApiClient implements AutoCloseable {
      * @param model  The model name
      * @param domain The search domain
      * @param fields Fields to read (null = all fields)
-     * @param limit  Maximum records to return
-     * @param offset Records to skip
+     * @param limit  Maximum records to return (null defaults to {@link #DEFAULT_SEARCH_LIMIT})
+     * @param offset Records to skip (null = 0)
      * @return List of matching records with requested fields
      */
     @SuppressWarnings("unchecked")
@@ -319,16 +409,33 @@ public class OdooApiClient implements AutoCloseable {
         body.put("domain", domain != null ? domain : List.of());
         if (fields != null && !fields.isEmpty())
             body.put("fields", fields);
-        if (limit != null)
-            body.put("limit", limit);
-        if (offset != null)
-            body.put("offset", offset);
+        body.put("limit", resolveSearchLimit(limit));
+        if (offset != null) {
+            body.put("offset", resolveSearchOffset(offset));
+        }
 
         Object result = execute(model, "search_read", body);
         if (result instanceof List) {
             return (List<Map<String, Object>>) result;
         }
         throw new OdooApiException("Unexpected search_read result type: " + result);
+    }
+
+    private int resolveSearchLimit(Integer limit) {
+        if (limit == null) {
+            return DEFAULT_SEARCH_LIMIT;
+        }
+        if (limit < 0) {
+            throw new IllegalArgumentException("limit must be >= 0");
+        }
+        return limit;
+    }
+
+    private int resolveSearchOffset(Integer offset) {
+        if (offset < 0) {
+            throw new IllegalArgumentException("offset must be >= 0");
+        }
+        return offset;
     }
 
     /**

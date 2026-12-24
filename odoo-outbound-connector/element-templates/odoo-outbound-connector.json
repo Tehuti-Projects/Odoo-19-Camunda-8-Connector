@@ -1,8 +1,8 @@
 {
     "$schema": "https://unpkg.com/@camunda/zeebe-element-templates-json-schema/resources/schema.json",
-    "name": "Odoo 19 Connector",
+    "name": "Odoo 19/20 Connector",
     "id": "io.camunda.connector.Odoo.Outbound",
-    "description": "Execute CRUD operations and method calls on Odoo 19 via JSON-2 API",
+    "description": "Execute CRUD operations and method calls on Odoo 19 & 20 via the External JSON-2 API",
     "metadata": {
         "keywords": [
             "odoo",
@@ -14,7 +14,7 @@
         ]
     },
     "documentationRef": "https://www.odoo.com/documentation/19.0/developer/reference/external_api.html",
-    "version": 1,
+    "version": 2,
     "category": {
         "id": "connectors",
         "name": "Connectors"
@@ -59,7 +59,7 @@
         {
             "id": "authentication.url",
             "label": "Odoo URL",
-            "description": "Base URL of your Odoo 19 instance (e.g., https://mycompany.odoo.com)",
+            "description": "Base URL of your Odoo 19/20 instance (e.g., https://mycompany.odoo.com)",
             "optional": false,
             "constraints": {
                 "notEmpty": true,
@@ -95,7 +95,7 @@
         {
             "id": "authentication.apiKey",
             "label": "API Key",
-            "description": "API key from Odoo user profile (Settings → Users & Companies → API Keys)",
+            "description": "API key from Odoo (My Profile / Settings → Account Security → API Keys). Use a Camunda secret (e.g., {{secrets.ODOO_API_KEY}}). Note: non-persistent Odoo 19/20 keys expire after 90 days.",
             "optional": false,
             "constraints": {
                 "notEmpty": true
@@ -281,7 +281,7 @@
         {
             "id": "limit",
             "label": "Limit",
-            "description": "Maximum number of records to return",
+            "description": "Maximum number of records to return (default: 100 on SEARCH/SEARCH_READ to prevent unbounded fetches)",
             "optional": true,
             "feel": "optional",
             "group": "operation",
@@ -301,7 +301,7 @@
         {
             "id": "offset",
             "label": "Offset",
-            "description": "Number of records to skip (for pagination)",
+            "description": "Number of records to skip for pagination (default: 0)",
             "optional": true,
             "feel": "optional",
             "group": "operation",
@@ -373,9 +373,22 @@
             "type": "Text"
         },
         {
+            "id": "company_id",
+            "label": "Company ID",
+            "description": "Optional Odoo company ID for multi-company instances. Populates context.allowed_company_ids and context.company_id to prevent AccessError.",
+            "optional": true,
+            "feel": "optional",
+            "group": "operation",
+            "binding": {
+                "name": "company_id",
+                "type": "zeebe:input"
+            },
+            "type": "String"
+        },
+        {
             "id": "context",
             "label": "Context",
-            "description": "Odoo context (JSON object, e.g., {\"lang\": \"en_US\", \"tz\": \"UTC\"})",
+            "description": "Odoo context (JSON object, e.g., {\"lang\": \"en_US\", \"tz\": \"UTC\", \"allowed_company_ids\": [1]})",
             "optional": true,
             "feel": "optional",
             "group": "operation",
@@ -411,7 +424,7 @@
         {
             "id": "errorExpression",
             "label": "Error Expression",
-            "description": "Expression to handle errors. Error codes: ODOO_AUTH_ERROR, ODOO_PERMISSION_ERROR, ODOO_NOT_FOUND, ODOO_VALIDATION_ERROR, ODOO_CONNECTION_ERROR",
+            "description": "Expression to handle errors. HTTP 401/403 throw ConnectorException with ODOO_AUTH_ERROR (incl. 90-day API key expiry hint) or ODOO_PERMISSION_ERROR. Other codes: ODOO_VALIDATION_ERROR, ODOO_NOT_FOUND, ODOO_CONNECTION_ERROR.",
             "feel": "required",
             "group": "error",
             "binding": {

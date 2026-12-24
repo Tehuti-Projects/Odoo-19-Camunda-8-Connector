@@ -1,0 +1,17 @@
+# Maven build outputs
+**/target/
+dependency-reduced-pom.xml
+compile_log.txt
+*.log
+
+# IDE / editor files
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+
+# OS files
+.DS_Store
+Thumbs.db

@@ -3,7 +3,7 @@ package io.camunda.connector.odoo.dto;
 import jakarta.validation.constraints.NotEmpty;
 
 /**
- * Authentication configuration for Odoo 19 External JSON-2 API.
+ * Authentication configuration for Odoo 19 &amp; 20 External JSON-2 API.
  */
 public record OdooAuthentication(
         @NotEmpty String url,

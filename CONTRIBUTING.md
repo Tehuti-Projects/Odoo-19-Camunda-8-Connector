@@ -53,28 +53,24 @@ Feature requests are welcome! Please:
 ### Prerequisites
 - Java 21+
 - Maven 3.8+
-- An Odoo 19 instance for testing
+- An Odoo 19 or 20 instance for integration testing
 
 ### Building
 
 ```bash
-# Build outbound connector
-cd odoo-outbound-connector
-mvn clean package
+# Build and test outbound connector
+mvn -f odoo-outbound-connector/pom.xml clean package
 
-# Build inbound connector
-cd ../odoo-inbound-connector
-mvn clean package
+# Build and test inbound connector
+mvn -f odoo-inbound-connector/pom.xml clean package
 ```
 
 ### Testing
 
 ```bash
-# Run tests
-mvn test
-
-# Run with integration tests (requires Odoo)
-mvn verify -Podoo-integration
+# Run unit tests for both modules
+mvn -f odoo-outbound-connector/pom.xml test
+mvn -f odoo-inbound-connector/pom.xml test
 ```
 
 ### Code Style
@@ -88,33 +84,38 @@ We follow standard Java conventions with these additions:
 ## Project Structure
 
 ```
-camunda-odoo-connector/
+Odoo-19-Camunda-8-Connector/
+├── .github/workflows/ci.yml      # GitHub Actions CI (Java 21 LTS)
 ├── odoo-outbound-connector/
-│   ├── src/main/java/          # Java source code
-│   ├── src/main/resources/     # Resources
-│   ├── element-templates/      # Camunda Modeler templates
+│   ├── src/main/java/            # Java source code
+│   ├── src/test/java/            # JUnit 5 unit tests
+│   ├── src/main/resources/       # Resources & SPI metadata
+│   ├── element-templates/        # Camunda Modeler templates
 │   └── pom.xml
 ├── odoo-inbound-connector/
-│   ├── src/main/java/
-│   ├── src/main/resources/
-│   ├── element-templates/
+│   ├── src/main/java/            # Java source code
+│   ├── src/test/java/            # JUnit 5 unit tests
+│   ├── src/main/resources/       # Resources & Spring auto-config
+│   ├── element-templates/        # Camunda Modeler templates
 │   └── pom.xml
-├── README.md
+├── CHANGELOG.md
+├── CONTRIBUTING.md
 ├── LICENSE
-└── CONTRIBUTING.md
+└── README.md
 ```
 
 ## Release Process
 
 Releases are managed by maintainers. The process:
-1. Update version in `pom.xml`
-2. Update CHANGELOG.md
-3. Create a release tag
-4. GitHub Actions builds and publishes artifacts
+1. Update version in both module `pom.xml` files
+2. Update `CHANGELOG.md`
+3. Verify CI passes on Java 21 LTS
+4. Create and push a release tag (e.g., `v1.1.0`)
+5. Publish release JARs and update the [Camunda Marketplace listing](https://marketplace.camunda.com/listings/odoo-connector/)
 
 ## Questions?
 
-- Open a [Discussion](https://github.com/your-org/camunda-odoo-connector/discussions)
+- Open an [Issue](https://github.com/Tehuti-Projects/Odoo-19-Camunda-8-Connector/issues)
 - Join the [Camunda Forum](https://forum.camunda.io/)
 
 Thank you for contributing! 🎉

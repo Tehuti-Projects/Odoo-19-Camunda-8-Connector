@@ -1,5 +1,6 @@
 package io.camunda.connector.odoo.dto;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonSetter;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -7,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -43,6 +45,8 @@ public class OdooRequest {
     private String methodName;
     private Map<String, Object> methodArgs;
     private Map<String, Object> context;
+    @JsonAlias({ "company_id", "companyId" })
+    private Integer companyId;
 
     public OdooRequest() {
     }
@@ -102,6 +106,10 @@ public class OdooRequest {
 
     public Map<String, Object> context() {
         return context;
+    }
+
+    public Integer companyId() {
+        return companyId;
     }
 
     // Setters with JSON string parsing support
@@ -194,12 +202,14 @@ public class OdooRequest {
         }
     }
 
-    public void setLimit(Integer limit) {
-        this.limit = limit;
+    @JsonSetter("limit")
+    public void setLimit(Object limitInput) {
+        this.limit = parseOptionalInteger(limitInput, "limit");
     }
 
-    public void setOffset(Integer offset) {
-        this.offset = offset;
+    @JsonSetter("offset")
+    public void setOffset(Object offsetInput) {
+        this.offset = parseOptionalInteger(offsetInput, "offset");
     }
 
     public void setOrder(String order) {
@@ -214,8 +224,73 @@ public class OdooRequest {
         this.methodArgs = methodArgs;
     }
 
-    public void setContext(Map<String, Object> context) {
-        this.context = context;
+    @JsonSetter("context")
+    @SuppressWarnings("unchecked")
+    public void setContext(Object contextInput) {
+        if (contextInput == null) {
+            this.context = null;
+        } else if (contextInput instanceof Map<?, ?> map) {
+            this.context = (Map<String, Object>) map;
+        } else if (contextInput instanceof String str) {
+            String trimmed = str.trim();
+            if (trimmed.isEmpty()) {
+                this.context = null;
+            } else {
+                try {
+                    this.context = MAPPER.readValue(trimmed, new TypeReference<Map<String, Object>>() {
+                    });
+                } catch (JsonProcessingException e) {
+                    throw new IllegalArgumentException("Invalid context JSON: " + trimmed, e);
+                }
+            }
+        } else {
+            throw new IllegalArgumentException("context must be a JSON object or map");
+        }
+    }
+
+    @JsonSetter("company_id")
+    @JsonAlias("companyId")
+    public void setCompanyId(Object companyIdInput) {
+        this.companyId = parseOptionalInteger(companyIdInput, "company_id");
+    }
+
+    private Integer parseOptionalInteger(Object input, String fieldName) {
+        if (input == null) {
+            return null;
+        }
+        if (input instanceof Number number) {
+            return number.intValue();
+        }
+        if (input instanceof String str) {
+            String trimmed = str.trim();
+            if (trimmed.isEmpty()) {
+                return null;
+            }
+            try {
+                return Integer.parseInt(trimmed);
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(fieldName + " must be a valid integer: " + trimmed, e);
+            }
+        }
+        throw new IllegalArgumentException(fieldName + " must be an integer or numeric string");
+    }
+
+    /**
+     * Build the effective Odoo context map, defaulting {@code lang} to {@code en_US}
+     * and applying multi-company context ({@code allowed_company_ids} and {@code company_id})
+     * when {@code company_id} is specified without overriding explicit keys in {@code context}.
+     */
+    public Map<String, Object> buildEffectiveContext() {
+        Map<String, Object> effective = new LinkedHashMap<>();
+        effective.put("lang", "en_US");
+        if (context != null) {
+            effective.putAll(context);
+        }
+        if (companyId != null) {
+            effective.putIfAbsent("allowed_company_ids", List.of(companyId));
+            effective.putIfAbsent("company_id", companyId);
+        }
+        return effective;
     }
 
     public List<Integer> getEffectiveRecordIds() {
@@ -229,6 +304,15 @@ public class OdooRequest {
     }
 
     public void validate() {
+        if (limit != null && limit < 0) {
+            throw new IllegalArgumentException("limit must be >= 0");
+        }
+        if (offset != null && offset < 0) {
+            throw new IllegalArgumentException("offset must be >= 0");
+        }
+        if (companyId != null && companyId <= 0) {
+            throw new IllegalArgumentException("company_id must be a positive integer");
+        }
         switch (operation) {
             case "CREATE" -> {
                 if (values == null || values.isEmpty()) {

@@ -35,13 +35,17 @@ public class OdooPollingClient implements AutoCloseable {
     private final String apiKey;
 
     public OdooPollingClient(String url, String database, String apiKey) {
+        this(url, database, apiKey, HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(CONNECT_TIMEOUT_SECONDS))
+                .build());
+    }
+
+    OdooPollingClient(String url, String database, String apiKey, HttpClient httpClient) {
         this.baseUrl = normalizeUrl(url) + "/json/2";
         this.database = database;
         this.apiKey = apiKey;
         this.objectMapper = new ObjectMapper();
-        this.httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(CONNECT_TIMEOUT_SECONDS))
-                .build();
+        this.httpClient = httpClient;
     }
 
     private String normalizeUrl(String url) {
@@ -74,7 +78,7 @@ public class OdooPollingClient implements AutoCloseable {
                     .header("Content-Type", "application/json; charset=utf-8")
                     .header("Authorization", "bearer " + apiKey)
                     .header("X-Odoo-Database", database)
-                    .header("User-Agent", "Camunda-Odoo-Polling/1.0")
+                    .header("User-Agent", "Camunda-Odoo-Polling/1.1")
                     .POST(HttpRequest.BodyPublishers.ofString(jsonPayload))
                     .build();
 
@@ -83,6 +87,18 @@ public class OdooPollingClient implements AutoCloseable {
 
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 LOG.error("Odoo API error {}: {}", response.statusCode(), responseBody);
+                if (response.statusCode() == 401) {
+                    throw new OdooPollingException(
+                            "Authentication failed (HTTP 401): " + responseBody
+                                    + ". Your Odoo API key may be invalid or expired "
+                                    + "(Odoo 19/20 non-persistent API keys expire after 90 days by default). "
+                                    + "Rotate the key and update your Camunda secret.");
+                }
+                if (response.statusCode() == 403) {
+                    throw new OdooPollingException(
+                            "Access denied (HTTP 403): " + responseBody
+                                    + ". Verify API key 'rpc' scope, user permissions, and multi-company access.");
+                }
                 throw new OdooPollingException("HTTP " + response.statusCode() + ": " + responseBody);
             }
 

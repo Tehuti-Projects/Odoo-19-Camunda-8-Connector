@@ -6,18 +6,24 @@
 
     <groupId>io.camunda.connector</groupId>
     <artifactId>odoo-inbound-connector</artifactId>
-    <version>1.0.0-SNAPSHOT</version>
+    <version>1.1.0</version>
     <packaging>jar</packaging>
 
-    <name>Odoo 19 Inbound Connector</name>
-    <description>Camunda 8 Inbound Connector for Odoo 19 - Polling-based event detection</description>
+    <name>Odoo Inbound Connector</name>
+    <description>Camunda 8.8 Inbound Connector for Odoo 19 &amp; 20 - Polling-based event detection</description>
 
     <properties>
         <maven.compiler.release>21</maven.compiler.release>
         <maven.compiler.source>21</maven.compiler.source>
         <maven.compiler.target>21</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <version.connectors>8.9.0-alpha3</version.connectors>
+        <version.connectors>8.8.15</version.connectors>
+        <version.jackson>2.22.0</version.jackson>
+        <version.slf4j>2.0.20</version.slf4j>
+        <version.spring>6.2.19</version.spring>
+        <version.junit-jupiter>5.14.4</version.junit-jupiter>
+        <version.assertj>3.27.7</version.assertj>
+        <version.mockito>5.23.0</version.mockito>
         <java.version>21</java.version>
     </properties>
 
@@ -42,14 +48,14 @@
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
-            <version>2.17.0</version>
+            <version>${version.jackson}</version>
         </dependency>
 
         <!-- Logging -->
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>
-            <version>2.0.9</version>
+            <version>${version.slf4j}</version>
             <scope>provided</scope>
         </dependency>
 
@@ -57,7 +63,7 @@
         <dependency>
             <groupId>org.springframework</groupId>
             <artifactId>spring-context</artifactId>
-            <version>6.2.0</version>
+            <version>${version.spring}</version>
             <scope>provided</scope>
         </dependency>
 
@@ -65,7 +71,28 @@
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
-            <version>5.10.0</version>
+            <version>${version.junit-jupiter}</version>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <version>${version.assertj}</version>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.mockito</groupId>
+            <artifactId>mockito-core</artifactId>
+            <version>${version.mockito}</version>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.mockito</groupId>
+            <artifactId>mockito-junit-jupiter</artifactId>
+            <version>${version.mockito}</version>
             <scope>test</scope>
         </dependency>
     </dependencies>
@@ -76,13 +103,18 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <version>3.11.0</version>
+                <version>3.13.0</version>
                 <configuration>
                     <release>21</release>
                     <compilerArgs>
                         <arg>-parameters</arg>
                     </compilerArgs>
                 </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
             </plugin>
         </plugins>
     </build>
